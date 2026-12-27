@@ -24,8 +24,48 @@
   - `bazel build --disk_cache="$RATTLE_BAZEL_DISK_CACHE" --jobs=2 //:fast_obj_bridge //:libfast_obj_rattle.so`: **PASS**.
   - `dup_scan.py --min 2 --extra rattle_opt`: **0 duplicates of `dsp_core`**.
   - `objdump -d bazel-bin/libfast_obj_rattle.so`: **0 `ud2` traps** in all 6 exported functions.
-  - **Planted-bug check (Rattle):** corrupted `0x46464646u32` -> `0x47474747u32` in `opt/src/lib.rt` -> `bazel build //opt:fast_obj_opt` FAILED (caught by `is_4_digits_swar`); restored -> PASS.
+  - **Planted-bug check (Rattle):** corrupted `0x46464646u32` -> `0x47474747u32` in `opt/src/lib.rt` -> `bazel build //opt:fast_obj_opt` FAILED; restored -> PASS.
   - **Direct C FFI parity (`rattle_opt/harness/test_rattle_ffi.c`):** PASS across 65,536 `is_4_digits` boundary quadruples + 10,000 exhaustive `parse_4_digits` inputs + 100,000 OBJ decimal floats (0 diffs).
 
-## Step 3: Native C89 Backport & Multi-Target Verification
-- (To be populated after topic-branch verification.)
+## Step 3: Native C89 Backport (`perf/parse-float-fast-path`, commit `6adaf7d`)
+- **Changed file:** `fast_obj.h` (+133 / -43 lines).
+- **Compilation matrix (all 0 warnings, `-Werror`):**
+  - `gcc -std=c89 -pedantic -Wall -Wextra -Werror -O3` (GCC 16.2.1): PASS
+  - `clang -std=c89 -pedantic -Wall -Wextra -Werror -O3` (Clang 23.1.5): PASS
+  - `g++ -std=c++17 -Wall -Wextra -Werror -O3`: PASS
+  - `clang++ -std=c++17 -Wall -Wextra -Werror -O3`: PASS
+  - `zig cc -target aarch64-linux-musl -std=c89 -pedantic -Wall -Wextra -Werror -O3`: PASS (compiled & run under `qemu-aarch64-static`, both default FP contraction and `-ffp-contract=off`: 0 diffs across edge cases + MTL + 200,000 floats)
+  - `zig cc -target wasm32-wasi -std=c89 -pedantic -Wall -Wextra -Werror -O3`: PASS (compiled only)
+  - CMake Release (`-DCMAKE_BUILD_TYPE=Release -DFAST_OBJ_BUILD_TEST=ON`): PASS
+- **Sanitizers & fallback paths:**
+  - GCC `-O2 -g -fsanitize=address,undefined`: PASS (0 errors, 0 leaks, 0 diffs across edge cases, `.mtl`, and 200,000 floats)
+  - Clang `-O2 -g -fsanitize=address,undefined`: PASS
+  - `-DFAST_OBJ_SWAR_4DIGITS=0` (portable scalar fallback for big-endian / non-32-bit `int`): PASS (0 diffs)
+  - `fast_obj_test` vs `tiny_obj_loader` on `w0_balanced`, `w1_dense8`, `w2_varg`: PASS (0 `CHECK FAILED`)
+- **Accuracy vs `strtof` & upstream:**
+  - `%.9g` round-trip (933,483 finite floats in `[1e-18, 1e18]`): `0` misses (upstream: `0`).
+  - `%.6f` (2,000,000 floats) and `%.8f` (2,000,000 floats): `0` diffs vs `strtof` and `0` diffs vs upstream.
+  - 61 crafted edge cases (incl. `-0.0`, `.5`, `5.`, `1e-19`, `1e20`, `>18` digits, binary32 midpoints): `0` pointer diffs, `0` diffs vs upstream.
+  - 2,000,000 random 1..18-digit decimals with exponents `e-19..e+19`: `96` 1-ULP diffs vs `strtof` (upstream: `30`), `0` diffs `> 1 ULP`; `100` 1-ULP diffs vs upstream (`17` matched `strtof`, `83` upstream matched `strtof`), caused by single multiplication by rounded binary64 `POWER_10_NEG` on exact binary32 midpoints with 10..18 decimal digits.
+- **Native planted-bug checks (4/4 caught):**
+  - `0x46464646u` -> `0x45454545u` (false positive on `':'`): CAUGHT (`rc=1`)
+  - `mant * 10000 + w4` -> `mant * 1000 + w4`: CAUGHT (`rc=1`)
+  - `-1.0e0` -> `1.0e0` in `POWER_10_NEG_SIGNED[1]`: CAUGHT (`rc=1`)
+  - `mant * 10 + d` -> `mant * 11 + d`: CAUGHT (`rc=1`)
+- **Code size & stack usage (`gcc -std=c89 -O3 -DNDEBUG -fstack-usage`):**
+  - `fast_obj.o` `.text`: `23,012` bytes -> `15,532` bytes (`-7,480` bytes; `.rodata` +160 bytes for signed `POWER_10_NEG_SIGNED` second row).
+  - `fast_obj_read_with_callbacks` static stack frame: `720` bytes -> `464` bytes (`-256` bytes).
+  - `parse_float` static stack frame: `8` bytes -> `16` bytes (`+8` bytes).
+- **Final pinned uncontended core benchmarks (AMD Ryzen 9 7900X3D, x86-64 Linux, `taskset -c 20`, 25 alternating interleaved rounds after 3 warmup rounds, `-O3 -DNDEBUG`):**
+  - **GCC 16.2.1 (default CMake Release):**
+    - Isolated `parse_float` (`w0_balanced`, 2.4M floats): `13.17` -> `8.83` ns/float med (`1.49x` med / `1.54x` best)
+    - Isolated `parse_float` (`w1_dense8`, 3.2M floats): `13.87` -> `8.66` ns/float med (`1.60x` med / `1.95x` best)
+    - E2E `fast_obj_read` (`w0_balanced`, 300k v/vt/vn/f, 43 MB, hash `0xe0e33a80`): `61.69` -> `48.70` ms med (`1.27x` med / `1.11x` best)
+    - E2E `fast_obj_read` (`w1_dense8`, 400k v/vt/vn + 100k f, 8-digit decimals, 45 MB, hash `0x4180cfe0`): `67.15` -> `45.05` ms med (`1.49x` med / `1.58x` best)
+    - E2E `fast_obj_read` (`w2_varg`, 300k v/vt/vn/f mixed `%g`, 42 MB, hash `0x137f0d59`): `57.72` -> `45.17` ms med (`1.28x` med / `1.21x` best)
+  - **Clang 23.1.5 (`-O3 -DNDEBUG`):**
+    - Isolated `parse_float` (`w0_balanced`, 2.4M floats): `12.97` -> `9.65` ns/float med (`1.34x` med / `1.37x` best)
+    - Isolated `parse_float` (`w1_dense8`, 3.2M floats): `14.94` -> `10.10` ns/float med (`1.48x` med / `1.38x` best)
+    - E2E `fast_obj_read` (`w0_balanced`, hash `0xe0e33a80`): `60.88` -> `52.79` ms med (`1.15x` med / `1.20x` best)
+    - E2E `fast_obj_read` (`w1_dense8`, hash `0x4180cfe0`): `68.35` -> `52.13` ms med (`1.31x` med / `1.43x` best)
+    - E2E `fast_obj_read` (`w2_varg`, hash `0x137f0d59`): `71.58` -> `58.27` ms med (`1.23x` med / `1.08x` best)
