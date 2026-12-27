@@ -1,0 +1,120 @@
+// SPDX-License-Identifier: MIT
+#![targets("x86_64-linux")]
+#![total]
+
+//! Proved SWAR 4-digit decimal parsing and single-multiply scaling kernels for `thisistherk/fast_obj`.
+//! Every function is `#![total]`, `proved = True`, 0 axioms, 0 `unsafe`.
+
+use dsp_core::mul64;
+use fast_obj_base::{f64_to_f32, u64_to_f64};
+
+ghost { from RattleIeee.Float use canonicalize };
+ghost { from native.List use get_or };
+
+/// Pack four bytes in little-endian order into a `u32` (matching `memcpy(&w4, ptr, 4)` on LE hosts).
+#[inline(always)]
+pub fn pack_le4_u32(b0: u8, b1: u8, b2: u8, b3: u8) -> u32
+    ensures { result ≡ specs.u32_le4 b0 b1 b2 b3 }
+{
+    (b0 as u32) | ((b1 as u32) << 8) | ((b2 as u32) << 16) | ((b3 as u32) << 24)
+}
+
+/// SWAR 4-byte ASCII digit check: `(((w4 + 0x46464646) | (w4 - 0x30303030)) & 0x80808080) == 0`.
+/// Proved equivalent to `is_4_digits_spec` for all 2^32 byte quadruples `(b0, b1, b2, b3)`.
+#[inline(always)]
+pub fn is_4_digits_swar(b0: u8, b1: u8, b2: u8, b3: u8) -> bool
+    ensures { result ≡ specs.is_4_digits_spec b0 b1 b2 b3 }
+{
+    let w4 = pack_le4_u32(b0, b1, b2, b3);
+    let a = w4.wrapping_add(0x46464646u32);
+    let b = w4.wrapping_sub(0x30303030u32);
+    ((a | b) & 0x80808080u32) == 0u32
+}
+
+/// SWAR 4-digit decimal parser: folds 4 ASCII digits into `0..=9999` in 2 multiplies.
+/// Proved identical to scalar `((d0 * 10 + d1) * 10 + d2) * 10 + d3`.
+#[inline(always)]
+pub fn parse_4_digits_swar(b0: u8, b1: u8, b2: u8, b3: u8) -> u32
+    requires { specs.is_4_digits_spec b0 b1 b2 b3 ≡ true }
+    ensures val { result ≡ specs.parse_4_digits_spec b0 b1 b2 b3 }
+    ensures bnd { result < 10000 }
+{
+    let w4 = pack_le4_u32(b0, b1, b2, b3);
+    let v0 = w4 - 0x30303030u32;
+    let v1 = (v0 * 10u32 + (v0 >> 8)) & 0x00ff00ffu32;
+    (v1 * 100u32 + (v1 >> 16)) & 0x0000ffffu32
+}
+
+/// Combined integer + SWAR 4-digit fractional mantissa accumulator (`<= 18` total digits).
+/// Proved exact: `result == dec_parse_nat(int) * 10^frac_len + dec_parse_nat(frac)` with zero `u64` overflow.
+#[inline(never)]
+pub fn parse_decimal_mantissa_opt(
+    buf: &[u8],
+    int_start: usize,
+    int_len: usize,
+    frac_start: usize,
+    frac_len: usize,
+) -> u64
+    requires {
+        int_len + frac_len ≤ 18
+        × int_start + int_len ≤ length buf.now
+        × frac_start + frac_len ≤ length buf.now
+        × specs.all_digits_slice buf.now int_start int_len
+        × specs.all_digits_slice buf.now frac_start frac_len
+    }
+    ensures val { result ≡ specs.combined_mantissa buf.now int_start int_len frac_start frac_len }
+    ensures bnd { result < specs.pow10 (int_len + frac_len) }
+{
+    let mut mant: u64 = 0;
+    let mut i: usize = 0;
+    'int_loop: while i < int_len {
+        let d = (buf[int_start + i] - 48) as u64;
+        mant = mant * 10 + d;
+        i += 1;
+    }
+
+    let mut f: usize = 0;
+    'frac4: while f + 4 <= frac_len {
+        let b0 = buf[frac_start + f];
+        let b1 = buf[frac_start + f + 1];
+        let b2 = buf[frac_start + f + 2];
+        let b3 = buf[frac_start + f + 3];
+        let chunk = parse_4_digits_swar(b0, b1, b2, b3) as u64;
+        mant = mant * 10000 + chunk;
+        f += 4;
+    }
+
+    'frac1: while f < frac_len {
+        let d = (buf[frac_start + f] - 48) as u64;
+        mant = mant * 10 + d;
+        f += 1;
+    }
+
+    mant
+}
+
+/// Fast-path single-multiply binary64 scaling: `(float)((double)mant * signed_inv_pow10)`.
+#[inline(always)]
+pub fn scale_mantissa_f32_opt(mant: u64, signed_inv_pow10: f64) -> f32
+    ensures { canonicalize result ≡ specs.scale_mant_f32_spec mant signed_inv_pow10 }
+{
+    f64_to_f32(mul64(u64_to_f64(mant), signed_inv_pow10))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_swar_4_digits_and_mantissa() {
+        assert_eq!(is_4_digits_swar(b'0', b'1', b'2', b'9'), true);
+        assert_eq!(is_4_digits_swar(b'/', b'1', b'2', b'9'), false);
+        assert_eq!(is_4_digits_swar(b'0', b':', b'2', b'9'), false);
+        assert_eq!(is_4_digits_swar(0xff, b'1', b'2', b'9'), false);
+        assert_eq!(parse_4_digits_swar(b'4', b'5', b'6', b'7'), 4567);
+        let buf = [b'1', b'2', b'3', b'.', b'4', b'5', b'6', b'7', b'8', b'9'];
+        let m = parse_decimal_mantissa_opt(&buf, 0, 3, 4, 6);
+        assert_eq!(m, 123456789);
+        let _v = scale_mantissa_f32_opt(m, -1.0e-6_f64);
+    }
+}

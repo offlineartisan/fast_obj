@@ -1,0 +1,16 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.fast_obj_base.crate.given use parse_digits_scalar-given
+from Rattle.fast_obj_base.specs use dec_parse_nat, pow10
+from std.Path use ◌≡◌
+
+abbrev pub parse_digits_scalar {𝓁} : parse_digits_scalar-given {𝓁, _}
+parse_digits_scalar = record {
+  dig = λ now.
+      (now.i ≤ now.len)
+      × (now.acc ≡ dec_parse_nat now.buf.now now.start now.i)
+      × (now.acc < pow10 now.i);
+  dig-measure = λ now. now.len - now.i;
+}

@@ -1,0 +1,75 @@
+-- Specifications for `thisistherk/fast_obj` (`parse_float` decimal parsing & scaling).
+-- Reuses `dsp_core` specs (`u32_le4`, `zero64`, `mul`, `add`, `div`, `of_int`, `rounded`).
+
+pub mod Lemmas
+pub from Rattle.dsp_core.specs.Fixed24 use u32_le4
+pub from Rattle.dsp_core.specs.Lanes use zero64
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from RattleIeee.Arithmetic use add, div, mul
+from RattleIeee.Convert use of_int, rounded
+from RattleIeee.Float use Float, binary32, binary64
+from RattleIntegers.Integer use pos
+from native.Bool use leb
+from native.List use get_or
+from reals.Rational.Rat use nat, ℚ, ◌*◌ as ◌*ℚ◌, ◌+◌ as ◌+ℚ◌
+from std.Bool use Bool, false, true, ◌&&◌
+from std.List use List
+from std.Path use ◌≡◌
+
+-- Single ASCII decimal digit predicate ('0' = 48 .. '9' = 57).
+abbrev pub is_ascii_digit : ℕ → Bool
+is_ascii_digit b = leb 48 b && leb b 57
+
+-- Numeric value of an ASCII digit byte.
+abbrev pub digit_val : ℕ → ℕ
+digit_val b = b - 48
+
+-- Exact base-10 power in ℕ.
+abbrev pub pow10 : ℕ → ℕ
+pow10 zero = 1
+pow10 (suc k) = pow10 k * 10
+
+-- Scalar 4-byte ASCII digit predicate.
+abbrev pub is_4_digits_spec : ℕ → ℕ → ℕ → ℕ → Bool
+is_4_digits_spec b0 b1 b2 b3 =
+    is_ascii_digit b0 && is_ascii_digit b1 && is_ascii_digit b2 && is_ascii_digit b3
+
+-- Scalar 4-digit decimal value: ((d0 * 10 + d1) * 10 + d2) * 10 + d3.
+abbrev pub parse_4_digits_spec : ℕ → ℕ → ℕ → ℕ → ℕ
+parse_4_digits_spec b0 b1 b2 b3 =
+    ((digit_val b0 * 10 + digit_val b1) * 10 + digit_val b2) * 10 + digit_val b3
+
+-- Recursive base-10 natural value of `len` ASCII digits starting at `start` in `bs`.
+abbrev pub dec_parse_nat : List ℕ → ℕ → ℕ → ℕ
+dec_parse_nat _ _ zero = 0
+dec_parse_nat bs start (suc k) = dec_parse_nat bs start k * 10 + digit_val (get_or bs (start + k) 0)
+
+-- Predicate asserting every byte in `[start, start + len)` is an ASCII decimal digit.
+abbrev pub all_digits_slice : List ℕ → ℕ → ℕ → Type 0
+all_digits_slice bs start len = (i : ℕ) → i < len → is_ascii_digit (get_or bs (start + i) 0) ≡ true
+
+-- Combined integer mantissa of an integer part (`int_start`, `int_len`) and
+-- fractional part (`frac_start`, `frac_len`): `I * 10^f + F`.
+abbrev pub combined_mantissa : List ℕ → ℕ → ℕ → ℕ → ℕ → ℕ
+combined_mantissa bs int_start int_len frac_start frac_len =
+    dec_parse_nat bs int_start int_len * pow10 frac_len
+    + dec_parse_nat bs frac_start frac_len
+
+-- Cleared-denominator exact rational representation: `(I * 10^f + F) ∈ ℚ` equals `I * 10^f + F`.
+abbrev pub dec_cleared_q : ℕ → ℕ → ℕ → ℚ
+dec_cleared_q int_val frac_val frac_len =
+    nat int_val *ℚ nat (pow10 frac_len) +ℚ nat frac_val
+
+-- Binary64 upstream-style split scaling: `((double)I + (double)F / (double)10^f) * sign`, narrowed to binary32.
+abbrev pub scale_split_f32_spec : ℕ → ℕ → Float → Float → Float
+scale_split_f32_spec int_val frac_val div_pow10 sign =
+    let fi = of_int binary64 (pos int_val) in
+    let ff = of_int binary64 (pos frac_val) in
+    let sum = add binary64 fi (div binary64 ff div_pow10) in
+    rounded binary32 (mul binary64 sign sum)
+
+-- Binary64 fast-path combined mantissa scaling: `(double)mant * signed_inv_pow10`, narrowed to binary32.
+abbrev pub scale_mant_f32_spec : ℕ → Float → Float
+scale_mant_f32_spec mant signed_inv_pow10 =
+    rounded binary32 (mul binary64 (of_int binary64 (pos mant)) signed_inv_pow10)

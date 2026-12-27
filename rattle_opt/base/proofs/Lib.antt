@@ -1,0 +1,57 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.core.specs.Lemmas.Auto use auto, with_elements
+from Rattle.dsp_core.specs.Lemmas.Canon use canon
+from Rattle.dsp_core.specs.Lemmas.IntSimdLanes use get_elem_to_get_or
+from Rattle.fast_obj_base.crate.needs use
+    parse_digits_scalar-dig-preserved-goal,
+    parse_digits_scalar-overflow_add-acc-goal,
+    parse_digits_scalar-overflow_mul-acc-goal,
+    parse_digits_scalar-overflow_sub-d-goal
+from Rattle.fast_obj_base.specs use dec_parse_nat, pow10
+from Rattle.fast_obj_base.specs.Lemmas use pow10_lt_18
+from native.List use get_or
+from std.Path use refl, ◌≡◌
+
+pub ruleset default_tactic = (auto, with_elements, canon)
+
+-- Goal answers for `parse_digits_scalar`
+pub parse_digits_scalar-overflow_sub-d {𝓁} : parse_digits_scalar-overflow_sub-d-goal {𝓁}
+parse_digits_scalar-overflow_sub-d known =
+    let hd = known.requires.2 known.dig.i known.dig-test.is in
+    let he : known.element-buf.value ≡ get_or known.args.buf.now (known.args.start + known.dig.i) 0 =
+        get_elem_to_get_or known.args.buf.now (known.args.start + known.dig.i) known.element-buf.value known.element-buf.is in
+    grind (hd, he)
+
+pub parse_digits_scalar-overflow_mul-acc {𝓁} : parse_digits_scalar-overflow_mul-acc-goal {𝓁}
+parse_digits_scalar-overflow_mul-acc known =
+    let hlt : known.dig.i < 18 = omega only (known.requires.0, known.dig-test.is) in
+    let hp = pow10_lt_18 known.dig.i hlt in
+    omega only (known.dig.invariant.2, hp)
+
+pub parse_digits_scalar-overflow_add-acc {𝓁} : parse_digits_scalar-overflow_add-acc-goal {𝓁}
+parse_digits_scalar-overflow_add-acc known =
+    let hlt : known.dig.i < 18 = omega only (known.requires.0, known.dig-test.is) in
+    let hp = pow10_lt_18 known.dig.i hlt in
+    let hd = known.requires.2 known.dig.i known.dig-test.is in
+    let he : known.element-buf.value ≡ get_or known.args.buf.now (known.args.start + known.dig.i) 0 =
+        get_elem_to_get_or known.args.buf.now (known.args.start + known.dig.i) known.element-buf.value known.element-buf.is in
+    grind (known.dig.invariant.2, hp, hd, he, known.d.is)
+
+pub parse_digits_scalar-dig-preserved {𝓁} : parse_digits_scalar-dig-preserved-goal {𝓁}
+parse_digits_scalar-dig-preserved known =
+    let i = known.dig.i in
+    let step : known.i.result ≡ suc i = omega only (known.i.is) in
+    let hd = known.requires.2 i known.dig-test.is in
+    let he : known.element-buf.value ≡ get_or known.args.buf.now (known.args.start + i) 0 =
+        get_elem_to_get_or known.args.buf.now (known.args.start + i) known.element-buf.value known.element-buf.is in
+    let p1 : known.i.result ≤ known.args.len = omega only (known.dig-test.is, known.i.is) in
+    let p2 : known.acc.result ≡ dec_parse_nat known.args.buf.now known.args.start known.i.result =
+        rw step (
+            rw (known.acc.is, known.d.is, known.dig.invariant.1, he) refl
+        ) in
+    let p3 : known.acc.result < pow10 known.i.result =
+        rw step (grind (known.acc.is, known.d.is, known.dig.invariant.2, hd, he)) in
+    (p1, p2, p3)

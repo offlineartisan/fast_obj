@@ -1,0 +1,28 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.fast_obj_opt.crate.given use parse_decimal_mantissa_opt-given
+from Rattle.fast_obj_opt.specs use combined_mantissa, dec_parse_nat, pow10
+from std.Path use ◌≡◌
+
+abbrev pub parse_decimal_mantissa_opt {𝓁} : parse_decimal_mantissa_opt-given {𝓁, _}
+parse_decimal_mantissa_opt = record {
+  int_loop = λ now.
+      (now.i ≤ now.int_len)
+      × (now.mant ≡ dec_parse_nat now.buf.now now.int_start now.i)
+      × (now.mant < pow10 now.i);
+  int_loop-measure = λ now. now.int_len - now.i;
+
+  frac4 = λ now.
+      (now.f ≤ now.frac_len)
+      × (now.mant ≡ combined_mantissa now.buf.now now.int_start now.int_len now.frac_start now.f)
+      × (now.mant < pow10 (now.int_len + now.f));
+  frac4-measure = λ now. now.frac_len - now.f;
+
+  frac1 = λ now.
+      (now.f ≤ now.frac_len)
+      × (now.mant ≡ combined_mantissa now.buf.now now.int_start now.int_len now.frac_start now.f)
+      × (now.mant < pow10 (now.int_len + now.f));
+  frac1-measure = λ now. now.frac_len - now.f;
+}

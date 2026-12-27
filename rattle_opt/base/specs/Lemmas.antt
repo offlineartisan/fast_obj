@@ -1,0 +1,111 @@
+-- Exact base-10 power, 18-digit overflow-freedom, rational mantissa-combination,
+-- and Regime C binary64 scaling error lemmas for `fast_obj` (0 axioms).
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.dsp_core.specs.Lemmas.ErrorFloats use IsFinite, huge, real, tiny
+from Rattle.dsp_core.specs.Lemmas.ErrorLinear use atom, follows, linear, ◌&◌, ◌≤±◌
+from Rattle.dsp_core.specs.Lemmas.Estimate use check, given, mul as est_mul
+from Rattle.dsp_core.specs.Lemmas.Near use Near, Near-of-canon, Near-self, ulp
+from Rattle.fast_obj_base.specs use dec_cleared_q, pow10
+from RattleIeee.Arithmetic use mul as ieee_mul
+from RattleIeee.Float use Float, binary64, canonicalize
+from native.Nat use mul-le-mul_right
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_field
+from reals.Field.CompleteField use whole, ◌*◌ as ◌*ℝ◌, ◌+◌ as ◌+ℝ◌, ◌≤◌ as ◌≤ℝ◌
+from reals.Rational.Rat use nat, ℚ, ◌*◌ as ◌*ℚ◌, ◌+◌ as ◌+ℚ◌
+from reals.Rational.RatLaws use nat-add, nat-mul
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, ◌∙◌, ◌≡◌
+
+pub pow10_pos : (k : ℕ) → 0 < pow10 k
+pow10_pos zero = omega
+pow10_pos (suc k) = let ih = pow10_pos k in omega only (ih)
+
+pub pow10_mono : (a b : ℕ) → a ≤ b → pow10 a ≤ pow10 b
+pow10_mono a zero h = let az : a ≡ 0 = omega only (h) in rw az omega
+pow10_mono a (suc b) h =
+    let cases : (a ≤ b) ⊎ (a ≡ suc b) = omega in
+    elim cases [
+        inl ale ↦ let ih = pow10_mono a b ale in omega only (ih)
+      | inr aeq ↦ rw aeq omega
+    ]
+
+pub pow10_add : (a b : ℕ) → pow10 (a + b) ≡ pow10 a * pow10 b
+pow10_add a zero = let h : a + 0 ≡ a = omega in rw h (omega)
+pow10_add a (suc b) =
+    let ih = pow10_add a b in
+    let h1 : a + suc b ≡ suc (a + b) = omega in
+    ap pow10 h1 ∙ ap (λ x. x * 10) ih ∙ omega
+
+pub pow10_le_18 : (k : ℕ) → k ≤ 18 → pow10 k ≤ 1000000000000000000
+pow10_le_18 k hk =
+    let h = pow10_mono k 18 hk in
+    let e : pow10 18 ≡ 1000000000000000000 = refl in
+    omega only (h, e)
+
+pub pow10_lt_18 : (k : ℕ) → k < 18 → pow10 k ≤ 100000000000000000
+pow10_lt_18 k hk =
+    let h = pow10_mono k 17 (omega only (hk)) in
+    let e : pow10 17 ≡ 100000000000000000 = refl in
+    omega only (h, e)
+
+pub pow10_le_14 : (k : ℕ) → k ≤ 14 → pow10 k ≤ 100000000000000
+pow10_le_14 k hk =
+    let h = pow10_mono k 14 hk in
+    let e : pow10 14 ≡ 100000000000000 = refl in
+    omega only (h, e)
+
+-- Overflow-freedom for combined 18-digit decimal mantissa (`< 10^18 < 2^64`).
+pub mantissa_u64_no_overflow :
+    (int_val frac_val int_len frac_len : ℕ)
+    → int_len + frac_len ≤ 18
+    → int_val < pow10 int_len
+    → frac_val < pow10 frac_len
+    → int_val * pow10 frac_len + frac_val < 1000000000000000000
+mantissa_u64_no_overflow iv fv il fl hsum hiv hfv =
+    let p_add = pow10_add il fl in
+    let p_le = pow10_le_18 (il + fl) hsum in
+    let iv_le : iv + 1 ≤ pow10 il = omega only (hiv) in
+    let step1 : (iv + 1) * pow10 fl ≤ pow10 il * pow10 fl = mul-le-mul_right (pow10 fl) iv_le in
+    omega only (step1, p_add, p_le, hfv)
+
+-- Exact ℚ identity: combined integer mantissa `I * 10^f + F` equals cleared-denominator split form.
+pub mantissa_combine_exact_q :
+    (int_val frac_val frac_len : ℕ)
+    → nat (int_val * pow10 frac_len + frac_val) ≡ dec_cleared_q int_val frac_val frac_len
+mantissa_combine_exact_q iv fv fl =
+    nat-add (iv * pow10 fl) fv
+    ∙ ap (λ x. x +ℚ nat fv) (nat-mul iv (pow10 fl))
+
+-- Regime C forward-error bound for fast-path binary64 mantissa scaling via `dsp_core` `Near`/`Estimate`.
+mod _ where
+  unfolding follows
+
+  pub scale_mant_f64_near :
+      (mant_f scale_f : Float) (x_scale s_m s_sc e_sc : ℝ)
+      → IsFinite mant_f
+      → real mant_f ≤± s_m
+      → Near s_sc e_sc scale_f x_scale
+      → (whole 8 *ℝ (s_m *ℝ e_sc) +ℝ tiny ≤ℝ s_m *ℝ s_sc)
+        × (s_m *ℝ s_sc ≤ℝ huge)
+      → Near (s_m *ℝ s_sc) (s_m *ℝ e_sc +ℝ ulp binary64 *ℝ (s_m *ℝ s_sc))
+          (ieee_mul binary64 mant_f scale_f) (real mant_f *ℝ x_scale)
+  scale_mant_f64_near mant_f scale_f x_scale s_m s_sc e_sc fm bm nsc range =
+      let est = est_mul binary64
+          (given (Near-self s_m mant_f fm bm))
+          (given nsc) in
+      check est (linear (bm & nsc.1 & range) (reify atom))
+
+  pub scale_mant_f64_canon_near :
+      (res mant_f scale_f : Float) (x_scale s_m s_sc e_sc : ℝ)
+      → canonicalize res ≡ ieee_mul binary64 mant_f scale_f
+      → IsFinite mant_f
+      → real mant_f ≤± s_m
+      → Near s_sc e_sc scale_f x_scale
+      → (whole 8 *ℝ (s_m *ℝ e_sc) +ℝ tiny ≤ℝ s_m *ℝ s_sc)
+        × (s_m *ℝ s_sc ≤ℝ huge)
+      → Near (s_m *ℝ s_sc) (s_m *ℝ e_sc +ℝ ulp binary64 *ℝ (s_m *ℝ s_sc))
+          res (real mant_f *ℝ x_scale)
+  scale_mant_f64_canon_near res mant_f scale_f x_scale s_m s_sc e_sc eq fm bm nsc range =
+      Near-of-canon eq (scale_mant_f64_near mant_f scale_f x_scale s_m s_sc e_sc fm bm nsc range)

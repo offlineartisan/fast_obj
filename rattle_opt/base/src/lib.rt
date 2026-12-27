@@ -1,0 +1,131 @@
+// SPDX-License-Identifier: MIT
+#![targets("x86_64-linux")]
+#![total]
+
+//! Faithful scalar reference kernels for `thisistherk/fast_obj` (`parse_float`).
+//! Every function is `#![total]`, `proved = True`, 0 axioms, 0 `unsafe`.
+
+use core::simd::prelude::*;
+use dsp_core::{add64, div64, mul64};
+
+ghost { from RattleIeee.Convert use of_int, rounded };
+ghost { from RattleIeee.Float use binary32, binary64, canonicalize };
+ghost { from RattleIntegers.Integer use pos };
+ghost { from native.List use get_or };
+
+/// Total `u64 -> f64` conversion via 1-lane SIMD cast (rounded-to-nearest-even for all `u64`).
+#[inline(always)]
+pub fn u64_to_f64(x: u64) -> f64
+    ensures { result ≡ of_int binary64 (pos x) }
+{
+    u64x1::from_array([x]).cast::<f64>().to_array()[0]
+}
+
+/// Total `f64 -> f32` narrowing via 1-lane SIMD cast (handles all binary64 values without `NotNan`).
+#[inline(always)]
+pub fn f64_to_f32(x: f64) -> f32
+    ensures { result ≡ rounded binary32 x }
+{
+    f64x1::from_array([x]).cast::<f32>().to_array()[0]
+}
+
+/// Scalar check that four bytes are all ASCII digits `'0'..='9'`.
+#[inline(always)]
+pub fn is_4_digits_scalar(b0: u8, b1: u8, b2: u8, b3: u8) -> bool
+    ensures { result ≡ specs.is_4_digits_spec b0 b1 b2 b3 }
+{
+    (b0 >= 48 && b0 <= 57)
+        && (b1 >= 48 && b1 <= 57)
+        && (b2 >= 48 && b2 <= 57)
+        && (b3 >= 48 && b3 <= 57)
+}
+
+/// Scalar 4-digit decimal parser: `((d0 * 10 + d1) * 10 + d2) * 10 + d3`.
+#[inline(always)]
+pub fn parse_4_digits_scalar(b0: u8, b1: u8, b2: u8, b3: u8) -> u32
+    requires { specs.is_4_digits_spec b0 b1 b2 b3 ≡ true }
+    ensures val { result ≡ specs.parse_4_digits_spec b0 b1 b2 b3 }
+    ensures bnd { result < 10000 }
+{
+    let d0 = (b0 - 48) as u32;
+    let d1 = (b1 - 48) as u32;
+    let d2 = (b2 - 48) as u32;
+    let d3 = (b3 - 48) as u32;
+    ((d0 * 10 + d1) * 10 + d2) * 10 + d3
+}
+
+/// Scalar base-10 accumulator over `len <= 18` ASCII digits starting at `start`.
+pub fn parse_digits_scalar(buf: &[u8], start: usize, len: usize) -> u64
+    requires {
+        len ≤ 18
+        × start + len ≤ length buf.now
+        × specs.all_digits_slice buf.now start len
+    }
+    ensures val { result ≡ specs.dec_parse_nat buf.now start len }
+    ensures bnd { result < specs.pow10 len }
+{
+    let mut acc: u64 = 0;
+    let mut i: usize = 0;
+    'dig: while i < len {
+        let d = (buf[start + i] - 48) as u64;
+        acc = acc * 10 + d;
+        i += 1;
+    }
+    acc
+}
+
+/// Upstream-style split integer + fractional digit parser returning `(int_part, frac_part)`.
+pub fn parse_decimal_split_base(
+    buf: &[u8],
+    int_start: usize,
+    int_len: usize,
+    frac_start: usize,
+    frac_len: usize,
+) -> (u64, u64)
+    requires {
+        int_len + frac_len ≤ 18
+        × int_start + int_len ≤ length buf.now
+        × frac_start + frac_len ≤ length buf.now
+        × specs.all_digits_slice buf.now int_start int_len
+        × specs.all_digits_slice buf.now frac_start frac_len
+    }
+    ensures vals {
+        result.0 ≡ specs.dec_parse_nat buf.now int_start int_len
+        × result.1 ≡ specs.dec_parse_nat buf.now frac_start frac_len
+    }
+    ensures bnds {
+        result.0 < specs.pow10 int_len
+        × result.1 < specs.pow10 frac_len
+    }
+{
+    let ip = parse_digits_scalar(buf, int_start, int_len);
+    let fp = parse_digits_scalar(buf, frac_start, frac_len);
+    (ip, fp)
+}
+
+/// Upstream-style binary64 split scaling: `(float)(sign * ((double)ip + (double)fp / div_pow10))`.
+#[inline(always)]
+pub fn scale_split_f32_base(ip: u64, fp: u64, div_pow10: f64, sign: f64) -> f32
+    ensures { canonicalize result ≡ specs.scale_split_f32_spec ip fp div_pow10 sign }
+{
+    let fi = u64_to_f64(ip);
+    let ff = u64_to_f64(fp);
+    let sum = add64(fi, div64(ff, div_pow10));
+    f64_to_f32(mul64(sign, sum))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_scalar_digits() {
+        assert_eq!(is_4_digits_scalar(b'1', b'2', b'3', b'4'), true);
+        assert_eq!(is_4_digits_scalar(b'1', b'.', b'3', b'4'), false);
+        assert_eq!(parse_4_digits_scalar(b'4', b'5', b'6', b'7'), 4567);
+        let buf = [b'1', b'2', b'3', b'.', b'4', b'5', b'6', b'7', b'8', b'9'];
+        let (ip, fp) = parse_decimal_split_base(&buf, 0, 3, 4, 6);
+        assert_eq!(ip, 123);
+        assert_eq!(fp, 456789);
+    }
+}

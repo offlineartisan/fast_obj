@@ -1,0 +1,82 @@
+// SPDX-License-Identifier: MIT
+#![targets("x86_64-linux")]
+#![total]
+
+//! C ABI bridge exporting proved `fast_obj_base` and `fast_obj_opt` kernels
+//! into `libfast_obj_rattle.so` for direct C FFI parity and benchmarking.
+
+use fast_obj_base::{is_4_digits_scalar, parse_4_digits_scalar, parse_decimal_split_base, scale_split_f32_base};
+use fast_obj_opt::{is_4_digits_swar, parse_4_digits_swar, parse_decimal_mantissa_opt, scale_mantissa_f32_opt};
+
+ghost { from Rattle.fast_obj_base.specs use all_digits_slice };
+
+#[unsafe(no_mangle)]
+pub extern "C" fn fast_obj_rattle_is_4_digits_base(b0: u8, b1: u8, b2: u8, b3: u8) -> u32 {
+    if is_4_digits_scalar(b0, b1, b2, b3) { 1 } else { 0 }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn fast_obj_rattle_is_4_digits_opt(b0: u8, b1: u8, b2: u8, b3: u8) -> u32 {
+    if is_4_digits_swar(b0, b1, b2, b3) { 1 } else { 0 }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn fast_obj_rattle_parse_4_digits_base(b0: u8, b1: u8, b2: u8, b3: u8) -> u32 {
+    if is_4_digits_scalar(b0, b1, b2, b3) {
+        parse_4_digits_scalar(b0, b1, b2, b3)
+    } else {
+        0
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn fast_obj_rattle_parse_4_digits_opt(b0: u8, b1: u8, b2: u8, b3: u8) -> u32 {
+    if is_4_digits_swar(b0, b1, b2, b3) {
+        parse_4_digits_swar(b0, b1, b2, b3)
+    } else {
+        0
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn fast_obj_rattle_parse_decimal_opt(
+    buf: &[u8],
+    int_start: usize,
+    int_len: usize,
+    frac_start: usize,
+    frac_len: usize,
+    signed_inv_pow10: f64,
+) -> f32
+    requires {
+        int_len + frac_len ≤ 18
+        × int_start + int_len ≤ length buf.now
+        × frac_start + frac_len ≤ length buf.now
+        × all_digits_slice buf.now int_start int_len
+        × all_digits_slice buf.now frac_start frac_len
+    }
+{
+    let mant = parse_decimal_mantissa_opt(buf, int_start, int_len, frac_start, frac_len);
+    scale_mantissa_f32_opt(mant, signed_inv_pow10)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn fast_obj_rattle_parse_decimal_base(
+    buf: &[u8],
+    int_start: usize,
+    int_len: usize,
+    frac_start: usize,
+    frac_len: usize,
+    div_pow10: f64,
+    sign: f64,
+) -> f32
+    requires {
+        int_len + frac_len ≤ 18
+        × int_start + int_len ≤ length buf.now
+        × frac_start + frac_len ≤ length buf.now
+        × all_digits_slice buf.now int_start int_len
+        × all_digits_slice buf.now frac_start frac_len
+    }
+{
+    let (ip, fp) = parse_decimal_split_base(buf, int_start, int_len, frac_start, frac_len);
+    scale_split_f32_base(ip, fp, div_pow10, sign)
+}

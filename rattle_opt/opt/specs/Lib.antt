@@ -1,0 +1,7 @@
+-- Re-export `fast_obj_base` specs so `fast_obj_opt` proves the exact same contracts
+-- with zero duplicated definitions.
+
+pub from Rattle.fast_obj_base.specs use
+    all_digits_slice, combined_mantissa, dec_cleared_q, dec_parse_nat, digit_val,
+    is_4_digits_spec, is_ascii_digit, parse_4_digits_spec, pow10,
+    scale_mant_f32_spec, scale_split_f32_spec, u32_le4, zero64
